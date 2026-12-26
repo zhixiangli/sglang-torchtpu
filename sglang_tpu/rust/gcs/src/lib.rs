@@ -1,11 +1,8 @@
-// `sglang_gcs_client` exposes the native GCS v2 client to HiCache through PyO3.
+// `sglang_gcs_client` exposes a thin HiCache KV pointer-I/O client backed by `object-store-gcs`.
 
 mod client;
-mod messages;
-mod transport;
-mod wire;
 
-pub use client::{GcsClient, PageGroup};
+pub use client::{GcsClient, ListObjectsPage, ListedObject, PageGroup};
 
 // pyo3 0.22's macro expansion converts a PyErr into itself for `&str` arguments.
 #[cfg(feature = "python")]

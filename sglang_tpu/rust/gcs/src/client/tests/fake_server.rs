@@ -78,8 +78,8 @@ impl NamedService for ReadServer {
     const NAME: &'static str = "google.storage.v2.Storage";
 }
 
-impl tower::Service<http::Request<tonic::body::BoxBody>> for ReadServer {
-    type Response = http::Response<tonic::body::BoxBody>;
+impl tower::Service<http::Request<tonic::body::Body>> for ReadServer {
+    type Response = http::Response<tonic::body::Body>;
     type Error = Infallible;
     type Future = BoxFuture<Result<Self::Response, Self::Error>>;
 
@@ -87,7 +87,7 @@ impl tower::Service<http::Request<tonic::body::BoxBody>> for ReadServer {
         Poll::Ready(Ok(()))
     }
 
-    fn call(&mut self, req: http::Request<tonic::body::BoxBody>) -> Self::Future {
+    fn call(&mut self, req: http::Request<tonic::body::Body>) -> Self::Future {
         let service = self.clone();
         Box::pin(async move {
             let mut grpc = tonic::server::Grpc::new(RawBytesCodec);
@@ -137,7 +137,7 @@ impl tonic::server::StreamingService<Bytes> for ReadServer {
             let bytes = stream.message().await?.unwrap();
             if matches!(mode, ReadMode::WriteNoResponse) {
                 return Ok(tonic::Response::new(
-                    Box::pin(futures_util::stream::empty()) as ResponseStream,
+                    Box::pin(futures::stream::empty()) as ResponseStream
                 ));
             }
             let written = match &mode {
@@ -240,7 +240,7 @@ async fn serve_read(
     };
     match &mode {
         ReadMode::Paced(pacing) => pacing.serve().await,
-        ReadMode::Stall => return futures_util::future::pending().await,
+        ReadMode::Stall => return futures::future::pending().await,
         _ => (),
     }
     let with_metadata = !matches!(mode, ReadMode::ChecksummedNoMetadata);
@@ -274,11 +274,7 @@ async fn serve_read(
         let mut data = Vec::new();
         put_bytes_field(1, &content, &mut data);
         if let Some((_, corrupt)) = page {
-            crate::wire::put_fixed32_field(
-                2,
-                crc32c::crc32c(&content) ^ u32::from(corrupt),
-                &mut data,
-            );
+            put_fixed32_field(2, crc32c::crc32c(&content) ^ u32::from(corrupt), &mut data);
         }
         if plain {
             put_bytes_field(1, &data, &mut msg);
@@ -294,7 +290,7 @@ async fn serve_read(
         }
         messages.push(Ok(Bytes::from(msg)));
     }
-    let stream = futures_util::stream::iter(messages);
+    let stream = futures::stream::iter(messages);
     Ok(tonic::Response::new(Box::pin(stream) as ResponseStream))
 }
 

@@ -1,15 +1,15 @@
 use super::read_target::ReadTarget;
 use super::*;
-use crate::messages::{
+use bytes::Bytes;
+use futures::StreamExt;
+use object_store_gcs::directpath::messages::{
     encode_bidi_write_request, FirstWriteSpec, ObjectMeta, BIDI_WRITE_OBJECT_PATH, GET_OBJECT_PATH,
     MAX_WRITE_CHUNK_BYTES, READ_OBJECT_PATH,
 };
-use crate::wire::{
-    put_bytes_field, put_varint_field, read_length_delimited, read_tag, read_varint, skip_field,
-    RawBytesCodec,
+use object_store_gcs::directpath::wire::{
+    put_bytes_field, put_fixed32_field, put_varint_field, read_length_delimited, read_tag,
+    read_varint, skip_field, RawBytesCodec,
 };
-use bytes::Bytes;
-use futures_util::StreamExt;
 use std::collections::BTreeMap;
 use std::convert::Infallible;
 use std::future::Future;
@@ -18,7 +18,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Mutex, RwLock};
 use std::task::{Context, Poll};
 use tonic::server::NamedService;
-use tonic::transport::Endpoint;
+use tonic::transport::{Channel, Endpoint};
 
 use fake_server::{Pacing, ReadMode, ReadServer, DENIED_CALLS};
 use fake_storage::{
@@ -29,8 +29,76 @@ use fake_storage::{
 // SAFETY (every `unsafe` batch call below): the pointers are live local buffers or layer
 // pools that the test keeps alive and does not touch while the call runs.
 type BoxFuture<T> = Pin<Box<dyn Future<Output = T> + Send>>;
-type ResponseStream =
-    Pin<Box<dyn futures_util::Stream<Item = Result<Bytes, tonic::Status>> + Send>>;
+type ResponseStream = Pin<Box<dyn futures::Stream<Item = Result<Bytes, tonic::Status>> + Send>>;
+
+async fn spawn_server_channel(mode: ReadMode) -> Channel {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let incoming = futures::stream::unfold(listener, |listener| async {
+        Some((listener.accept().await.map(|(stream, _)| stream), listener))
+    });
+    tokio::spawn(async move {
+        tonic::transport::Server::builder()
+            .add_service(ReadServer(mode))
+            .serve_with_incoming(incoming)
+            .await
+            .unwrap();
+    });
+    Endpoint::from_shared(format!("http://{addr}"))
+        .unwrap()
+        .connect()
+        .await
+        .unwrap()
+}
+
+fn test_client_full(
+    mode: ReadMode,
+    channels: usize,
+    appendable: bool,
+    dp_mode: Option<ReadMode>,
+    use_self_dp: bool,
+    op_timeout: Duration,
+    read_timeout: Duration,
+) -> GcsClient {
+    let runtime = Arc::new(
+        tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(2)
+            .enable_all()
+            .build()
+            .unwrap(),
+    );
+    let store = runtime.block_on(async {
+        let tls_ch = spawn_server_channel(mode).await;
+        let dp_channels = if let Some(dp_m) = dp_mode {
+            let dp_ch = spawn_server_channel(dp_m).await;
+            Some(vec![dp_ch; channels])
+        } else if use_self_dp {
+            Some(vec![tls_ch.clone(); channels])
+        } else {
+            None
+        };
+        GcsObjectStoreBuilder::new()
+            .with_bucket_name("test")
+            .with_skip_signature(true)
+            .with_subchannels_per_client(1)
+            .with_directpath(if appendable {
+                DirectPathMode::Rapid
+            } else {
+                DirectPathMode::Regional
+            })
+            .with_directpath_fixed_channels(vec![tls_ch; channels], dp_channels)
+            .with_directpath_operation_timeout(op_timeout)
+            .with_directpath_read_timeout(read_timeout)
+            .build()
+            .await
+            .unwrap()
+    });
+    let state = GcsClientState::new(appendable, store);
+    GcsClient {
+        state: Arc::new(state),
+        runtime,
+    }
+}
 
 fn test_client(mode: ReadMode) -> GcsClient {
     test_client_with_options(mode, 1, true)
@@ -41,43 +109,15 @@ fn test_client_with_channels(mode: ReadMode, channels: usize) -> GcsClient {
 }
 
 fn test_client_with_options(mode: ReadMode, channels: usize, appendable: bool) -> GcsClient {
-    let runtime = Arc::new(
-        tokio::runtime::Builder::new_multi_thread()
-            .worker_threads(2)
-            .enable_all()
-            .build()
-            .unwrap(),
-    );
-    let channel = runtime.block_on(async {
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let addr = listener.local_addr().unwrap();
-        let incoming = futures_util::stream::unfold(listener, |listener| async {
-            Some((listener.accept().await.map(|(stream, _)| stream), listener))
-        });
-        tokio::spawn(async move {
-            tonic::transport::Server::builder()
-                .add_service(ReadServer(mode))
-                .serve_with_incoming(incoming)
-                .await
-                .unwrap();
-        });
-        Endpoint::from_shared(format!("http://{addr}"))
-            .unwrap()
-            .connect()
-            .await
-            .unwrap()
-    });
-    let mut state = GcsClientState::new(
-        canonical_bucket_name("test"),
+    test_client_full(
+        mode,
+        channels,
         appendable,
-        GcsTransport::fixed(vec![channel; channels]),
-    );
-    state.read_timeout = Duration::from_millis(500);
-    state.operation_timeout = Duration::from_millis(500);
-    GcsClient {
-        state: Arc::new(state),
-        runtime,
-    }
+        None,
+        false,
+        Duration::from_millis(500),
+        Duration::from_millis(500),
+    )
 }
 
 fn fake_storage_client(state: &Arc<FakeStorage>) -> GcsClient {

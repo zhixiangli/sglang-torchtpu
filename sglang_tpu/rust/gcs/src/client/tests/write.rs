@@ -117,10 +117,11 @@ fn a_refused_create_only_write_with_no_matching_object_fails() {
 
 #[test]
 fn create_only_write_spec_sets_generation_match_zero() {
-    let spec = |create_only| FirstWriteSpec {
+    let spec = |create_only: bool| FirstWriteSpec {
         bucket: "b",
         object: "o",
-        create_only,
+        if_generation_match: create_only.then_some(0),
+        content_type: None,
     };
     let write_spec = |create_only| {
         let msg = encode_bidi_write_request(Some(spec(create_only)), 0, &[], true, Some(0), true);
@@ -140,8 +141,8 @@ fn an_in_flight_write_counts_as_active_on_its_channel() {
         let write =
             tokio::spawn(async move { writer.write_from_ptr_with_timeout("page", src, 4).await });
         tokio::time::sleep(Duration::from_millis(100)).await;
-        assert_eq!(client.state.transport.active_streams(), 1);
+        assert_eq!(client.state.store.directpath_active_streams(), 1);
         assert!(write.await.unwrap().is_err());
-        assert_eq!(client.state.transport.active_streams(), 0);
+        assert_eq!(client.state.store.directpath_active_streams(), 0);
     });
 }

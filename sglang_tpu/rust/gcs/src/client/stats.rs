@@ -1,4 +1,4 @@
-//! All clones of a GCS client share the same counters and snapshots.
+//! All clones of a GCS client share the same counters and transport snapshots.
 
 use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -11,8 +11,6 @@ pub(super) struct ClientTelemetry {
     pub(super) read_failures: AtomicU64,
     pub(super) write_failures: AtomicU64,
     pub(super) exists_failures: AtomicU64,
-    /// RESOURCE_EXHAUSTED replies that were waited out and retried.
-    pub(super) quota_retries: AtomicU64,
 }
 
 impl GcsClient {
@@ -20,15 +18,14 @@ impl GcsClient {
         let state = &self.state;
         let telemetry = &state.telemetry;
         let load = |counter: &AtomicU64| counter.load(Ordering::Relaxed);
-        [
-            ("read_failures", load(&telemetry.read_failures)),
-            ("write_failures", load(&telemetry.write_failures)),
-            ("exists_failures", load(&telemetry.exists_failures)),
-            ("quota_retries", load(&telemetry.quota_retries)),
-        ]
-        .into_iter()
-        .chain(state.transport.stats())
-        .map(|(name, value)| (name.to_owned(), value))
-        .collect()
+        let mut out = state.store.transport_stats();
+        out.insert("read_failures".to_owned(), load(&telemetry.read_failures));
+        out.insert("write_failures".to_owned(), load(&telemetry.write_failures));
+        out.insert(
+            "exists_failures".to_owned(),
+            load(&telemetry.exists_failures),
+        );
+        out.entry("quota_retries".to_owned()).or_insert(0);
+        out
     }
 }

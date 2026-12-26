@@ -1,5 +1,4 @@
-use super::{GcsClient, PageGroup};
-use crate::messages::ListedObject;
+use super::{GcsClient, ListedObject, PageGroup};
 use pyo3::exceptions::PyRuntimeError;
 use pyo3::prelude::*;
 use pyo3::types::PyBytes;

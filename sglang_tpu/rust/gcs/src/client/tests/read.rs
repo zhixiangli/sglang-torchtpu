@@ -66,8 +66,15 @@ fn whole_page_batch_requires_metadata_and_verifies_supplied_crc() {
 
 #[test]
 fn pointer_deadline_returns_a_miss_and_no_late_write() {
-    let mut client = test_client(ReadMode::Paced(Pacing::new(Duration::from_millis(150))));
-    Arc::get_mut(&mut client.state).unwrap().read_timeout = Duration::from_millis(40);
+    let client = test_client_full(
+        ReadMode::Paced(Pacing::new(Duration::from_millis(150))),
+        1,
+        true,
+        None,
+        false,
+        Duration::from_millis(500),
+        Duration::from_millis(40),
+    );
     let mut dst = [0u8; 4];
     let start = std::time::Instant::now();
     let result = unsafe {
@@ -93,17 +100,18 @@ fn pointer_deadline_returns_a_miss_and_no_late_write() {
 #[test]
 fn stalled_directpath_open_retries_over_tls() {
     // The DirectPath server never answers, as during a stuck ALTS re-handshake.
-    let stalled = test_client(ReadMode::Stall);
-    let mut client = test_client(ReadMode::Page {
-        size: 4,
-        corrupt_crc: false,
-    });
-    let client_state = Arc::get_mut(&mut client.state).unwrap();
-    client_state
-        .transport
-        .set_directpath(Some(&stalled.state.transport));
-    client_state.operation_timeout = Duration::from_secs(10);
-    client_state.read_timeout = Duration::from_secs(10);
+    let client = test_client_full(
+        ReadMode::Page {
+            size: 4,
+            corrupt_crc: false,
+        },
+        1,
+        true,
+        Some(ReadMode::Stall),
+        false,
+        Duration::from_secs(10),
+        Duration::from_secs(10),
+    );
     let mut dst = [0u8; 4];
     let start = std::time::Instant::now();
     let result = unsafe {
@@ -126,11 +134,19 @@ fn a_partial_read_that_retries_rewrites_the_whole_page() {
     for mode in [1, 2, 6] {
         let state = Arc::new(FakeStorage::default());
         state.redirect_mode.store(mode, Ordering::SeqCst);
-        let mut client = fake_storage_client(&state);
-        if mode == 6 {
-            let client_state = Arc::get_mut(&mut client.state).unwrap();
-            client_state.transport.set_directpath(None);
-        }
+        let client = if mode == 6 {
+            test_client_full(
+                ReadMode::Storage(state.clone()),
+                1,
+                true,
+                None,
+                true,
+                Duration::from_millis(500),
+                Duration::from_millis(500),
+            )
+        } else {
+            fake_storage_client(&state)
+        };
         let mut layers = layer_pool(b'.');
         let bases = layer_bases(&mut layers);
         let flags = unsafe {
@@ -210,9 +226,20 @@ fn a_regional_client_reads_with_read_object_and_a_rapid_client_with_bidi() {
 
 #[test]
 fn regional_read_waits_out_resource_exhausted() {
-    let (mut client, calls) = regional(1, false);
-    // Allow time for the first quota backoff (250-500 ms) plus the retry.
-    Arc::get_mut(&mut client.state).unwrap().read_timeout = Duration::from_secs(5);
+    let calls = Arc::new(AtomicUsize::new(0));
+    let client = test_client_full(
+        ReadMode::Regional {
+            code: tonic::Code::ResourceExhausted,
+            fail_times: 1,
+            calls: calls.clone(),
+        },
+        1,
+        false,
+        None,
+        false,
+        Duration::from_millis(500),
+        Duration::from_secs(5),
+    );
     let started = std::time::Instant::now();
     let mut dst = [0u8; 4];
     let flags = unsafe {
@@ -312,16 +339,18 @@ fn read_object_retries_a_failed_open_and_gives_up_on_a_final_status() {
 
 #[test]
 fn stalled_directpath_read_object_open_retries_over_tls() {
-    let stalled = test_client(ReadMode::Stall);
-    let mut client = plain_client(ReadMode::Page {
-        size: 4,
-        corrupt_crc: false,
-    });
-    let client_state = Arc::get_mut(&mut client.state).unwrap();
-    client_state
-        .transport
-        .set_directpath(Some(&stalled.state.transport));
-    client_state.read_timeout = Duration::from_secs(10);
+    let client = test_client_full(
+        ReadMode::Page {
+            size: 4,
+            corrupt_crc: false,
+        },
+        1,
+        false,
+        Some(ReadMode::Stall),
+        false,
+        Duration::from_secs(10),
+        Duration::from_secs(10),
+    );
     let mut dst = [0u8; 4];
     let start = std::time::Instant::now();
     let flags = unsafe {

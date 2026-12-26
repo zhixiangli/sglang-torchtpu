@@ -21,8 +21,20 @@ fn an_exists_check_retries_only_statuses_that_may_succeed() {
 
 #[test]
 fn regional_exists_check_waits_out_throttling_instead_of_reporting_a_miss() {
-    let (mut client, calls) = regional(1, false);
-    Arc::get_mut(&mut client.state).unwrap().read_timeout = Duration::from_secs(5);
+    let calls = Arc::new(AtomicUsize::new(0));
+    let client = test_client_full(
+        ReadMode::Regional {
+            code: tonic::Code::ResourceExhausted,
+            fail_times: 1,
+            calls: calls.clone(),
+        },
+        1,
+        false,
+        None,
+        false,
+        Duration::from_millis(500),
+        Duration::from_secs(5),
+    );
     let started = std::time::Instant::now();
     assert_eq!(client.batch_exists(vec!["page".into()]), vec![Some(true)]);
     assert_eq!(calls.load(Ordering::SeqCst), 2);

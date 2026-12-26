@@ -56,6 +56,7 @@ pub(super) fn fake_object_meta(name: &str, size: u64, generation: i64) -> Object
         generation,
         create_time_us: 0,
         has_finalize_time: true,
+        ..Default::default()
     }
 }
 pub(super) fn encode_test_meta(meta: &ObjectMeta) -> Vec<u8> {
@@ -122,7 +123,7 @@ impl tonic::server::UnaryService<Bytes> for FakeStorageUnary {
                     assert_eq!(optional_proto_int(&req, 4), None);
                     let throttled = &state.throttled_deletes;
                     if throttled
-                        .fetch_update(Ordering::SeqCst, Ordering::SeqCst, |n| n.checked_sub(1))
+                        .try_update(Ordering::SeqCst, Ordering::SeqCst, |n| n.checked_sub(1))
                         .is_ok()
                     {
                         return Err(tonic::Status::resource_exhausted("write rate"));
@@ -172,7 +173,7 @@ fn response_data(
     }
     let mut content = Vec::new();
     put_bytes_field(1, data, &mut content);
-    crate::wire::put_fixed32_field(2, crc32c::crc32c(data), &mut content);
+    put_fixed32_field(2, crc32c::crc32c(data), &mut content);
     let mut range = Vec::new();
     put_varint_field(1, offset, &mut range);
     put_varint_field(3, 1, &mut range);
@@ -201,16 +202,16 @@ pub(super) async fn fake_storage_read(
         if mode >= 2 && attempt == 0 {
             let first = response_data(0, b"zz", false, Some(&meta), true);
             // Delay the status so tonic delivers the metadata/partial data first.
-            let stream = futures_util::stream::once(async { Ok(first) }).chain(
-                futures_util::stream::once(async move {
+            let stream = futures::stream::once(async { Ok(first) }).chain(futures::stream::once(
+                async move {
                     tokio::time::sleep(Duration::from_millis(30)).await;
                     Err(if mode == 6 {
                         tonic::Status::unavailable("partial stream failure")
                     } else {
                         redirect_status()
                     })
-                }),
-            );
+                },
+            ));
             return Ok(tonic::Response::new(Box::pin(stream)));
         }
         if mode == 1 {
@@ -251,9 +252,9 @@ pub(super) async fn fake_storage_read(
             None
         };
         let msg = response_data(0, b"abcd", true, response_meta, false);
-        return Ok(tonic::Response::new(Box::pin(futures_util::stream::iter(
-            vec![Ok(msg)],
-        ))));
+        return Ok(tonic::Response::new(Box::pin(futures::stream::iter(vec![
+            Ok(msg),
+        ]))));
     }
     let mut messages = Vec::new();
     for start in (0..length).step_by(1024 * 1024) {
@@ -266,7 +267,7 @@ pub(super) async fn fake_storage_read(
             false,
         )));
     }
-    Ok(tonic::Response::new(Box::pin(futures_util::stream::iter(
+    Ok(tonic::Response::new(Box::pin(futures::stream::iter(
         messages,
     ))))
 }

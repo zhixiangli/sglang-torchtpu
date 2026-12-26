@@ -26,9 +26,15 @@ fn a_throttled_delete_is_retried() {
         .unwrap()
         .insert("here".into(), fake_object_meta("here", 4, 1));
     state.throttled_deletes.store(2, Ordering::SeqCst);
-    let mut client = fake_storage_client(&state);
-    // Two jittered pauses can take up to 600 ms, over the fake client's 500 ms deadline.
-    Arc::get_mut(&mut client.state).unwrap().operation_timeout = Duration::from_secs(5);
+    let client = test_client_full(
+        ReadMode::Storage(state.clone()),
+        1,
+        true,
+        None,
+        false,
+        Duration::from_secs(5),
+        Duration::from_millis(500),
+    );
     let (deleted, error) = client
         .runtime
         .block_on(client.batch_delete_async(vec!["here".into()]));

@@ -36,6 +36,7 @@ fn listing_decodes_creation_time_in_microseconds() {
     put_bytes_field(14, &ts, &mut meta); // Object.create_time is tag 14 (12 is delete_time)
     let mut response = Vec::new();
     put_bytes_field(1, &meta, &mut response);
-    let page = crate::messages::decode_list_objects_response(&response).unwrap();
+    let page =
+        object_store_gcs::directpath::messages::decode_list_objects_response(&response).unwrap();
     assert_eq!(page.objects, vec![("x".into(), 0, 12_000_345)]);
 }

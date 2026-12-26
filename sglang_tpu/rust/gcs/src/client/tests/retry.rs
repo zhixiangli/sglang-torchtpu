@@ -2,10 +2,15 @@ use super::*;
 
 #[test]
 fn stalled_read_and_write_are_bounded() {
-    let mut client = test_client(ReadMode::Stall);
-    let client_state = Arc::get_mut(&mut client.state).unwrap();
-    client_state.operation_timeout = Duration::from_millis(40);
-    client_state.read_timeout = Duration::from_millis(40);
+    let client = test_client_full(
+        ReadMode::Stall,
+        1,
+        true,
+        None,
+        false,
+        Duration::from_millis(40),
+        Duration::from_millis(40),
+    );
     let mut dst = [0u8; 4];
     let result = client.runtime.block_on(async {
         tokio::time::timeout(

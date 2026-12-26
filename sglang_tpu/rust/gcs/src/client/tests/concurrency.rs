@@ -4,9 +4,16 @@ use super::*;
 #[test]
 fn batch_deadline_bounds_reads_queued_behind_the_budget() {
     // 8 stalled pages, 1 in flight, 40 ms per read: 320 ms without the batch deadline.
-    let mut client = test_client(ReadMode::Stall);
+    let mut client = test_client_full(
+        ReadMode::Stall,
+        1,
+        true,
+        None,
+        false,
+        Duration::from_millis(500),
+        Duration::from_millis(40),
+    );
     let client_state = Arc::get_mut(&mut client.state).unwrap();
-    client_state.read_timeout = Duration::from_millis(40);
     client_state.read_batch_timeout = Duration::from_millis(100);
     client_state.read_budget = Semaphore::new(1);
     let mut dst = [0u8; 32];
